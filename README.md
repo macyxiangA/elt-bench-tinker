@@ -36,15 +36,16 @@ tests/                     # acceptance 1 on local Postgres
 train.py                   # acceptance 3, RL with tinker-cookbook
 ```
 
-Adding a warehouse means implementing `elt_rl/warehouse/base.py`. Nothing else changes.
+To add a warehouse, implement `Warehouse` in `elt_rl/warehouse/base.py` and
+register the backend in `make_warehouse` in `elt_rl/env.py`.
 
 ## Isolation
 
 - The agent's shell is a Docker container that only has a copy of the task's
   agent-visible files (`data_model.yaml`, `schemas/`, `sources/`). Ground truth,
   evaluation SQL and host credentials never enter it. With Snowflake it uses
-  Docker's default bridge network. With the local Postgres test it uses the
-  host network, so the Postgres admin login must require a password.
+  Docker's default bridge network. Postgres uses `ELT_PG_NETWORK` when set
+  and falls back to host networking for local tests.
 - Each rollout gets its own warehouse namespace cloned from a per-task template,
   with its own throwaway login that can reach only that namespace. Grading uses
   the admin connection after the episode ends.
@@ -96,13 +97,55 @@ python scripts/run_official_trains.py --data-dir /path/to/elt-data
 
 Airbyte loads the sources into the template database once. A scripted
 reference pipeline then runs through the real env on a fresh clone. The
-result is graded by this reward and by ELT-Bench's unchanged `eva.py`. Both
-give a full match (stage 1 success, stage 2 7/7 columns, reward 1.0).
+October 25, 2026 run passed stage 1 and matched all seven columns in
+stage 2 of ELT-Bench's unchanged `eva.py`. The environment returned 1.0.
 
 ## Acceptance 3: one RL step on Tinker
 
+The default run uses `Qwen/Qwen3.5-4B` and two independent Postgres episodes
+for `trains`. For model rollouts on Linux, run a dedicated Postgres 16
+container on an internal Docker network with no published ports. Use a
+random admin password distinct from the public test password in Acceptance 1.
+Set `ELT_PG_NETWORK` to the network name in your local `.env`. For
+`ELT_PG_DSN`, use the database container's bridge IP so both the trainer
+and the sandbox can reach it. The sandbox receives only its episode login.
+
+If the trainer runs locally and Docker runs over SSH, point `ELT_PG_DSN`
+at the local end of the SSH tunnel. Set `ELT_PG_SANDBOX_HOST` to the
+database container name and `ELT_PG_SANDBOX_PORT` to its internal port
+(usually `5432`). Without these overrides, both use the DSN host and port.
+
+Point `data_dir` to the directory
+containing `trains/sources/cars.csv`, `trains/sources/train.csv`, and
+`trains/gt/trains.csv`. Each agent loads the source CSVs and builds the
+target table. This run does not require Snowflake or Airbyte.
+
+First check the tokenizer, prompts, and episode setup without a Tinker key.
+
 ```bash
-set -a; source .env; set +a   # needs TINKER_API_KEY
-python train.py data_dir=/path/to/elt-data dry_run=True   # envs and prompts only
-python train.py data_dir=/path/to/elt-data                # one step, Qwen3-8B, 2 rollouts
+source .venv/bin/activate
+set -a; source .env; set +a
+python train.py data_dir=/path/to/elt-data dry_run=True
 ```
+
+For a paid run, add `TINKER_API_KEY` to your local `.env` and reload it.
+
+```bash
+set -a; source .env; set +a
+python train.py data_dir=/path/to/elt-data max_steps=1
+```
+
+Check the run logs under `<data_dir>/runs/` for the execution rewards and
+a completed optimizer step. Equal rewards give every rollout zero advantage.
+In that case, check the trajectories for failures before retrying with
+`group_size=4`. Each retry incurs additional charges.
+
+In a December 24, 2026 run on the official `trains` data in Postgres,
+one rollout reached the 30-turn limit without loading `trains.cars` and
+scored 0. The other submitted on turn 24 and matched all seven target
+columns, scoring 1. Subtracting the group mean gave advantages of −0.5
+and +0.5. Tinker completed one optimizer step and saved the final checkpoint.
+
+To verify a run, compare `total_reward` in
+`iteration_000000/train_rollout_summaries.jsonl` with the training step
+in `metrics.jsonl` and the final batch number in `checkpoints.jsonl`.

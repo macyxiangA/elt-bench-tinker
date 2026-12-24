@@ -7,6 +7,7 @@ role that cannot connect anywhere else. The grader uses the admin DSN.
 
 from __future__ import annotations
 
+import os
 import secrets
 
 import pandas as pd
@@ -19,11 +20,13 @@ from elt_rl.warehouse.base import Episode, QueryError, QueryResult, Warehouse
 
 class PostgresWarehouse(Warehouse):
     sources_preloaded = False
-    # Local test setup: the sandbox reaches Postgres on the host's localhost.
-    sandbox_network = "host"
 
     def __init__(self, admin_dsn: str, statement_timeout_ms: int = 60_000):
+        self.sandbox_network = os.environ.get("ELT_PG_NETWORK") or "host"
         self.admin_dsn = admin_dsn
+        admin = conninfo_to_dict(admin_dsn)
+        self.host = str(admin.get("host", "localhost"))
+        self.port = str(admin.get("port", "5432"))
         self.statement_timeout_ms = statement_timeout_ms
 
     def _admin(self, dbname: str | None = None) -> psycopg.Connection:
@@ -72,10 +75,9 @@ class PostgresWarehouse(Warehouse):
             conn.execute(
                 pgsql.SQL("ALTER SCHEMA {} OWNER TO {}").format(pgsql.Identifier(task), role)
             )
-        admin = conninfo_to_dict(self.admin_dsn)
         agent_env = {
-            "PGHOST": str(admin.get("host", "localhost")),
-            "PGPORT": str(admin.get("port", "5432")),
+            "PGHOST": os.environ.get("ELT_PG_SANDBOX_HOST") or self.host,
+            "PGPORT": os.environ.get("ELT_PG_SANDBOX_PORT") or self.port,
             "PGUSER": ep,
             "PGPASSWORD": password,
             "PGDATABASE": ep,
@@ -100,8 +102,8 @@ class PostgresWarehouse(Warehouse):
     def _agent_dsn(self, episode: Episode) -> str:
         e = episode.agent_env
         return make_conninfo(
-            host=e["PGHOST"],
-            port=e["PGPORT"],
+            host=self.host,
+            port=self.port,
             user=e["PGUSER"],
             password=e["PGPASSWORD"],
             dbname=e["PGDATABASE"],

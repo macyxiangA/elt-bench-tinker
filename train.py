@@ -1,7 +1,7 @@
 """Acceptance 3: RL on ELT-Bench tasks with tinker-cookbook's rl/train.
 
-Default: one optimizer step on `trains`, one group of 2 rollouts, Snowflake warehouse.
-Needs TINKER_API_KEY plus the warehouse's env vars (.env.example).
+Default: one optimizer step on `trains`, one group of 2 rollouts, Postgres warehouse.
+Set ELT_PG_DSN for Postgres. Only training needs TINKER_API_KEY.
 
   set -a; source .env; set +a
   python train.py data_dir=/path/to/elt-data            # one RL step
@@ -19,7 +19,7 @@ import chz
 from tinker_cookbook import cli_utils
 from tinker_cookbook.rl.train import Config, main
 
-from elt_rl.env import EltDatasetBuilder
+from elt_rl.env import DEFAULT_GROUP_SIZE, DEFAULT_MAX_TURNS, DEFAULT_WAREHOUSE, EltDatasetBuilder
 
 
 @chz.chz
@@ -27,16 +27,15 @@ class CLIConfig:
     data_dir: str
     elt_bench_dir: str = os.environ.get("ELT_BENCH_DIR") or "ELT-Bench"
     tasks: str = "trains"  # comma-separated
-    warehouse: str = "snowflake"
-    postgres_dsn: str | None = os.environ.get("ELT_PG_DSN") or None
+    warehouse: str = DEFAULT_WAREHOUSE
 
-    model_name: str = "Qwen/Qwen3-8B"
+    model_name: str = "Qwen/Qwen3.5-4B"
     renderer_name: str | None = None
     lora_rank: int = 32
     max_tokens: int = 2048  # per model turn
-    max_turns: int = 30
+    max_turns: int = DEFAULT_MAX_TURNS
 
-    group_size: int = 2  # >= 2, or the group-centered advantage is always 0
+    group_size: int = DEFAULT_GROUP_SIZE  # >= 2, or the group-centered advantage is always 0
     groups_per_batch: int = 1
     learning_rate: float = 1e-5
     max_steps: int | None = 1
@@ -52,7 +51,6 @@ def dataset_builder(cfg: CLIConfig) -> EltDatasetBuilder:
         data_dir=cfg.data_dir,
         model_name=cfg.model_name,
         warehouse=cfg.warehouse,
-        postgres_dsn=cfg.postgres_dsn,
         batch_size=cfg.groups_per_batch,
         group_size=cfg.group_size,
         renderer_name=cfg.renderer_name,
@@ -64,8 +62,8 @@ async def dry_run(cfg: CLIConfig) -> None:
     """Everything up to the first Tinker call: tokenizer, renderer, episodes, prompts."""
     dataset, _ = await dataset_builder(cfg)()
     for builder in dataset.get_batch(0):
-        envs = await builder.make_envs()
         try:
+            envs = await builder.make_envs()
             for env in envs:
                 obs, _ = await env.initial_observation()
                 print(f"{builder.logging_tags()}: prompt has {obs.length} tokens")

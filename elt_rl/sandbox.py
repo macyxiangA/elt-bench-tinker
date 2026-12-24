@@ -3,13 +3,13 @@
 The container gets a copy of the task's agent-visible files in /workspace and
 the episode's warehouse credentials as env vars. It sees none of the host's
 files (ground truth, .env, other episodes). The network is the warehouse's
-choice: Docker's default bridge for a cloud warehouse, the host network for a
-local Postgres (whose admin login must then require a password).
+choice. For Postgres, use ELT_PG_NETWORK to select a private Docker network.
 """
 
 from __future__ import annotations
 
 import asyncio
+import os
 import secrets
 import shutil
 import tempfile
@@ -26,9 +26,11 @@ def _cap(data: bytes, limit: int) -> str:
     return text + (f"\n... [truncated {len(data) - limit} bytes]" if len(data) > limit else "")
 
 
-async def _docker(*args: str, stdin: bytes | None = None) -> tuple[int, bytes, bytes]:
+async def _docker(
+    *args: str, stdin: bytes | None = None, env: dict[str, str] | None = None
+) -> tuple[int, bytes, bytes]:
     proc = await asyncio.create_subprocess_exec(
-        "docker", *args,
+        "docker", *args, env=env,
         stdin=asyncio.subprocess.PIPE if stdin is not None else None,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
@@ -46,11 +48,12 @@ class DockerSandbox:
         cls, files: dict[str, Path], env: dict[str, str], network: str, image: str = IMAGE
     ) -> DockerSandbox:
         name = f"elt-sbx-{secrets.token_hex(6)}"
-        env_args = [a for k, v in env.items() for a in ("-e", f"{k}={v}")]
+        # Docker reads the named variables from its environment, keeping values out of argv.
+        env_args = [arg for key in env for arg in ("-e", key)]
         code, _, err = await _docker(
             "run", "-d", "--rm", "--name", name, "--network", network,
             "--memory", "4g", "--cpus", "2", "--pids-limit", "512",
-            *env_args, image, "sleep", "infinity",
+            *env_args, image, "sleep", "infinity", env={**os.environ, **env},
         )
         if code:
             raise RuntimeError(f"docker run failed: {err.decode()}")

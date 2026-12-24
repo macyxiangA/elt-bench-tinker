@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -22,6 +23,10 @@ from elt_rl.tools import EltTools
 from elt_rl.warehouse.base import Episode, Warehouse
 
 logger = logging.getLogger(__name__)
+
+DEFAULT_WAREHOUSE = "postgres"
+DEFAULT_GROUP_SIZE = 2
+DEFAULT_MAX_TURNS = 30
 
 SYSTEM_PROMPT = (
     "You are a data engineer. Build an ELT pipeline: make sure the raw source data is in the "
@@ -64,7 +69,7 @@ class EltEnvGroupBuilder(EnvGroupBuilder):
         renderer: Renderer,
         elt_bench_dir: Path,
         group_size: int,
-        max_turns: int = 30,
+        max_turns: int = DEFAULT_MAX_TURNS,
         command_timeout: int = 120,
         max_trajectory_tokens: int = 32 * 1024,
     ):
@@ -137,13 +142,15 @@ class EltDataset(RLDataset):
         return (len(self.builders) + self.batch_size - 1) // self.batch_size
 
 
-def make_warehouse(kind: str, postgres_dsn: str | None = None) -> Warehouse:
+def make_warehouse(kind: str) -> Warehouse:
     # Imported lazily so each backend's driver is only needed when used.
     if kind == "postgres":
         from elt_rl.warehouse.postgres import PostgresWarehouse
 
+        # The cookbook logs the dataset builder, so keep credentials out of its fields.
+        postgres_dsn = os.environ.get("ELT_PG_DSN")
         if not postgres_dsn:
-            raise ValueError("warehouse=postgres needs postgres_dsn")
+            raise ValueError("warehouse=postgres needs ELT_PG_DSN")
         return PostgresWarehouse(postgres_dsn)
     if kind == "snowflake":
         from elt_rl.warehouse.snowflake import SnowflakeWarehouse
@@ -158,21 +165,20 @@ class EltDatasetBuilder(RLDatasetBuilder):
     elt_bench_dir: str
     data_dir: str
     model_name: str
-    # "postgres" (needs postgres_dsn) or "snowflake" (reads ELT_SF_* env vars).
-    warehouse: str = "postgres"
-    postgres_dsn: str | None = None
+    # "postgres" (needs ELT_PG_DSN) or "snowflake" (reads ELT_SF_* env vars).
+    warehouse: str = DEFAULT_WAREHOUSE
     batch_size: int = 1
-    group_size: int = 2
+    group_size: int = DEFAULT_GROUP_SIZE
     renderer_name: str | None = None
-    max_turns: int = 30
+    max_turns: int = DEFAULT_MAX_TURNS
 
     async def __call__(self) -> tuple[RLDataset, RLDataset | None]:
+        warehouse = make_warehouse(self.warehouse)
         renderer_name = self.renderer_name or model_info.get_recommended_renderer_name(
             self.model_name
         )
         renderer = get_renderer(renderer_name, tokenizer_utils.get_tokenizer(self.model_name))
         bench, data = Path(self.elt_bench_dir), Path(self.data_dir)
-        warehouse = make_warehouse(self.warehouse, self.postgres_dsn)
         builders = [
             EltEnvGroupBuilder(
                 task=load_task(name, bench, data),

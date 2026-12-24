@@ -24,6 +24,6 @@ def warehouse() -> PostgresWarehouse:
     dsn = os.environ.get("ELT_PG_DSN") or "postgresql://postgres:postgres@localhost:5432/postgres"
     try:
         psycopg.connect(dsn, connect_timeout=5).close()
-    except psycopg.OperationalError as e:
-        pytest.fail(f"cannot reach Postgres at ELT_PG_DSN={dsn!r}: {e}")
+    except psycopg.Error:
+        pytest.fail("Cannot connect to Postgres. Check ELT_PG_DSN and server availability.", pytrace=False)
     return PostgresWarehouse(dsn)
